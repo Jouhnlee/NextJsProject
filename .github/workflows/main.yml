@@ -1,0 +1,71 @@
+name: Next.js CI - Main
+
+on:
+  push:
+    branches:
+      - main
+
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Next.js
+        run: npm run build
+
+      - name: Package standalone build
+        if: github.event_name == 'push' # em PR só valida, sem guardar o build
+        run: |
+          test -d .next/standalone || { echo "Falta output: \"standalone\" no next.config"; exit 1; }
+          if [ -d public ]; then cp -r public .next/standalone/; fi
+          cp -r .next/static .next/standalone/.next/
+          tar -czf next-build.tgz -C .next/standalone .
+
+      - name: Upload build
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: next-build
+          path: next-build.tgz
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: github.event_name == 'push' # só faz deploy em push na main
+    runs-on: self-hosted
+
+    steps:
+      - name: Clean previous download
+        run: rm -rf next-build next-app
+
+      - name: Download build
+        uses: actions/download-artifact@v4
+        with:
+          name: next-build
+          path: next-build
+
+      - name: Publish to /var/www/nextjs
+        run: |
+          mkdir next-app
+          tar -xzf next-build/next-build.tgz -C next-app
+          rsync -a --delete next-app/ /var/www/nextjs/
+
+      - name: Restart Next.js
+        run: sudo systemctl restart nextjs
